@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Mandible & Maxilla Examiner + Fracture Simulator (Advanced Anatomy)</title>
+    <meta name="description" content="Napredna medicinska vizuelizacija maksilofacijalnih fraktura.">
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <!-- Three.js Import Map -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <style>
+        :root {
+            --bg-dark: #0f172a;
+            --panel-bg: rgba(15, 23, 42, 0.95);
+            --accent-blue: #3b82f6;
+            --accent-green: #10b981;
+            --danger: #ef4444;
+        }
+        
+        body { margin: 0; overflow: hidden; background-color: var(--bg-dark); font-family: 'Segoe UI', sans-serif; color: #e2e8f0; }
+        #canvas-container { width: 100vw; height: 100vh; }
+        .glass-panel { background: var(--panel-bg); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.1); box-shadow: 0 4px 20px rgba(0,0,0,0.5); }
+        .tool-btn { transition: all 0.2s; }
+        .tool-btn:hover { background-color: rgba(59, 130, 246, 0.2); transform: translateY(-1px); }
+        .tool-btn.active { background-color: var(--accent-blue); color: white; box-shadow: 0 0 10px rgba(59, 130, 246, 0.5); }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+        @keyframes flash-green { 0% { box-shadow: inset 0 0 0 0 transparent; } 50% { box-shadow: inset 0 0 50px var(--accent-green); } 100% { box-shadow: inset 0 0 0 0 transparent; } }
+        .snap-success { animation: flash-green 0.5s ease-out; }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+
+    <!-- UI Layer -->
+    <div class="absolute inset-0 pointer-events-none flex flex-col justify-between">
+        
+        <!-- Top Bar -->
+        <div class="pointer-events-auto w-full h-16 glass-panel flex items-center justify-between px-6 z-10 border-b border-white/10">
+            <div class="flex items-center gap-4">
+                <div class="text-blue-500 text-2xl"><i class="fas fa-skull"></i></div>
+                <div>
+                    <h1 class="font-bold text-lg tracking-wide text-white">CMF EXAMINER <span class="text-xs bg-blue-600 text-white px-2 py-0.5 rounded ml-2">ADVANCED</span></h1>
+                    <div class="text-xs text-gray-400" id="current-scenario-label">Intact Anatomy</div>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-4">
+                <select id="scenario-select" class="bg-slate-900 border border-slate-700 text-gray-300 text-sm rounded focus:ring-blue-500 block w-64 p-2">
+                    <option value="intact">Scenario: Intact Anatomy</option>
+                    <option value="mandible_symphysis">Fx: Mandible Symphysis</option>
+                    <option value="maxilla_lefort1">Fx: Maxilla Le Fort I</option>
+                </select>
+                <button id="btn-reset-view" class="text-gray-400 hover:text-white" title="Reset Camera (R)"><i class="fas fa-compress-arrows-alt"></i></button>
+            </div>
+        </div>
+
+        <!-- Middle -->
+        <div class="flex flex-1 overflow-hidden">
+            <!-- Toolbar -->
+            <div class="pointer-events-auto w-16 glass-panel flex flex-col items-center py-4 gap-4 z-10 border-r border-white/10">
+                <button class="tool-btn active w-10 h-10 rounded-lg flex items-center justify-center text-gray-300" id="mode-examine" title="Examine (E)"><i class="fas fa-eye"></i></button>
+                <button class="tool-btn w-10 h-10 rounded-lg flex items-center justify-center text-gray-300" id="mode-move" title="Reduce (G)"><i class="fas fa-arrows-alt"></i></button>
+                <button class="tool-btn w-10 h-10 rounded-lg flex items-center justify-center text-gray-300" id="mode-plate" title="Fixation (P)"><i class="fas fa-screwdriver"></i></button>
+                <div class="w-8 h-[1px] bg-white/10 my-1"></div>
+                <button class="tool-btn w-10 h-10 rounded-lg flex items-center justify-center text-green-400" id="action-snap" title="Snap (S)"><i class="fas fa-magnet"></i></button>
+            </div>
+
+            <!-- Right Panel -->
+            <div class="pointer-events-auto w-80 glass-panel z-10 border-l border-white/10 flex flex-col ml-auto">
+                <div class="p-4 space-y-6">
+                    <div>
+                        <h3 class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Reduction Quality</h3>
+                        <div class="bg-slate-900 p-3 rounded border border-slate-700">
+                            <div class="flex justify-between text-sm mb-1"><span>Gap Error</span><span id="metric-rms" class="font-mono text-red-400">-- mm</span></div>
+                            <div class="w-full bg-gray-800 h-1.5 rounded-full overflow-hidden"><div id="bar-rms" class="bg-red-500 h-full" style="width: 0%"></div></div>
+                        </div>
+                    </div>
+                    <div>
+                        <h3 class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">Clinical Info</h3>
+                        <div class="text-xs text-gray-400 leading-relaxed" id="clinical-notes">Select a fracture.</div>
+                    </div>
+                    <div class="flex items-center gap-2 mt-auto pt-4 border-t border-white/5">
+                        <span class="text-2xl font-bold text-white" id="score-val">0</span>
+                        <span class="text-xs text-gray-500 uppercase">Stability<br>Index</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay -->
+    <div id="edu-overlay" class="absolute top-20 left-1/2 transform -translate-x-1/2 pointer-events-none opacity-0 transition-opacity duration-500">
+        <div class="bg-black/60 backdrop-blur px-6 py-2 rounded-full text-white text-sm border border-white/10 flex items-center gap-2">
+            <i class="fas fa-info-circle text-blue-400"></i> <span id="edu-text"></span>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { TransformControls } from 'three/addons/controls/TransformControls.js';
+        import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+
+        // --- CONFIG ---
+        const STATE = { mode: 'examine', snapThreshold: 1.5, score: 0, fragments: [], plates: [] };
+
+        // --- SCENE SETUP ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0b0f19);
+        // Medical "Studio" Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.4);
+        scene.add(ambientLight);
+        const keyLight = new THREE.DirectionalLight(0xffffff, 1.0);
+        keyLight.position.set(5, 10, 7); 
+        keyLight.castShadow = true;
+        scene.add(keyLight);
+        const rimLight = new THREE.DirectionalLight(0x4f86f7, 0.6);
+        rimLight.position.set(-5, 5, -10);
+        scene.add(rimLight);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(0, 2, 18);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        const orbit = new OrbitControls(camera, renderer.domElement);
+        orbit.enableDamping = true; 
+        orbit.dampingFactor = 0.05;
+
+        const transformControl = new TransformControls(camera, renderer.domElement);
+        transformControl.addEventListener('dragging-changed', (e) => orbit.enabled = !e.value);
+        transformControl.setSize(0.8);
+        scene.add(transformControl);
+
+        const raycaster = new THREE.Raycaster();
+        const pointer = new THREE.Vector2();
+
+        // --- MATERIALS (Realistic Bone Shader) ---
+        const boneMaterial = new THREE.MeshStandardMaterial({
+            color: 0xe3dac9, // Bone white/beige
+            roughness: 0.55,
+            metalness: 0.1,
+            flatShading: false,
+        });
+        
+        const toothMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffffff,
+            roughness: 0.15,
+            metalness: 0.1
+        });
+
+        const cutMaterial = new THREE.MeshStandardMaterial({
+            color: 0xffb6b6, // Bloody marrow look
+            roughness: 0.8,
+            side: THREE.DoubleSide
+        });
+
+        const plateMaterial = new THREE.MeshStandardMaterial({ color: 0xc0c0c0, roughness: 0.4, metalness: 0.9 });
+        const screwMaterial = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.3, metalness: 0.8 });
+
+        const anatomyGroup = new THREE.Group();
+        scene.add(anatomyGroup);
+
+        // --- ANATOMY BUILDER FUNCTIONS (ADVANCED) ---
+
+        // Helper to create smooth teeth
+        function createTeeth(pathPoints, count, flipY = false) {
+            const group = new THREE.Group();
+            const curve = new THREE.CatmullRomCurve3(pathPoints);
+            const teethGeo = [];
+            
+            for(let i=0; i<count; i++) {
+                const t = i / (count-1);
+                const pt = curve.getPoint(t);
+                const tangent = curve.getTangent(t);
+                
+                // Tooth types based on position
+                let w = 0.35, h = 0.5, d = 0.35; // Molar default
+                if (i < 2 || i > count-3) { // Molars
+                    w = 0.45; d = 0.45;
+                } else if (i >= (count/2)-2 && i <= (count/2)+2) { // Incisors
+                    w = 0.25; d = 0.15; h = 0.45;
+                } else { // Canines/Premolars
+                    w = 0.3; d = 0.3; h = 0.55; // Pointy
+                }
+                
+                const geo = new THREE.BoxGeometry(w, h, d);
+                // Taper geometry at top for "tooth" shape
+                const posAttribute = geo.attributes.position;
+                for ( let v = 0; v < posAttribute.count; v ++ ) {
+                    const y = posAttribute.getY(v);
+                    if ( y > 0 ) { // Top vertices
+                        let x = posAttribute.getX(v);
+                        let z = posAttribute.getZ(v);
+                        posAttribute.setX( v, x * 0.6 ); // Taper X
+                        posAttribute.setZ( v, z * 0.6 ); // Taper Z
+                    }
+                }
+                geo.computeVertexNormals();
+
+                const mesh = new THREE.Mesh(geo, toothMaterial);
+                mesh.position.copy(pt);
+                mesh.lookAt(pt.clone().add(tangent));
+                mesh.rotateY(Math.PI/2); // Face outwards
+                
+                if(flipY) {
+                    mesh.position.y -= 0.2;
+                    mesh.rotateX(Math.PI); // Flip for upper jaw
+                } else {
+                    mesh.position.y += 0.4;
+                }
+                
+                teethGeo.push(mesh);
+                group.add(mesh);
+            }
+            return group;
+        }
+
+        // --- MANDIBLE V3 (Complex Composition) ---
+        function createMandibleV3(splitType = 'none') {
+            const group = new THREE.Group();
+
+            // 1. The Main Arch (Corpus Mandibulae)
+            // Define a path that is narrower at front, wider at back
+            const curvePts = [];
+            for(let i=0; i<=20; i++) {
+                let t = i/20;
+                let angle = Math.PI - t*Math.PI;
+                let x = Math.cos(angle) * 3.8;
+                let z = Math.sin(angle) * 4.2;
+                // Adjust for more "V" shape at front and parallel at back
+                if(t < 0.3 || t > 0.7) x *= 1.1; 
+                curvePts.push(new THREE.Vector3(x, 0, z));
+            }
+            const archCurve = new THREE.CatmullRomCurve3(curvePts);
+
+            // Cross Section: Trapezoid with rounded bottom
+            const shape = new THREE.Shape();
+            shape.moveTo(-0.35, -0.9); // Bottom Left
+            shape.lineTo(0.35, -0.9); // Bottom Right
+            shape.lineTo(0.25, 0.4);  // Top Right (Alveolar)
+            shape.lineTo(-0.25, 0.4); // Top Left
+            shape.lineTo(-0.35, -0.9);
+
+            const extrudeSettings = { steps: 80, extrudePath: archCurve, bevelEnabled: false };
+            const corpusGeo = new THREE.ExtrudeGeometry(shape, extrudeSettings);
+            const corpus = new THREE.Mesh(corpusGeo, boneMaterial);
+            corpus.castShadow = true;
+
+            // 2. Ramus (Vertical Plate) - Custom complex geometry
+            // We will create one geometry and clone/mirror it
+            function createRamusGeo() {
+                const rShape = new THREE.Shape();
+                // Drawing the side profile of the ramus
+                rShape.moveTo(0,0);
+                rShape.quadraticCurveTo(0.5, -0.5, 2.5, 0); // Angle of mandible (Gonion) - rounded
+                rShape.lineTo(2.5, 3.5); // Posterior border
+                rShape.lineTo(1.8, 4.5); // Condyle Neck
+                // Sigmoid Notch
+                rShape.bezierCurveTo(1.2, 3.5, 0.8, 3.5, 0.2, 4.2); // Coronoid tip
+                rShape.lineTo(-0.2, 2.0); // Anterior border (Oblique line)
+                rShape.lineTo(0,0);
+
+                const geo = new THREE.ExtrudeGeometry(rShape, {depth: 0.4, bevelEnabled: true, bevelSize: 0.1, bevelThickness: 0.1});
+                // Center and rotate
+                geo.center();
+                return geo;
+            }
+
+            const ramusGeo = createRamusGeo();
+
+            // Left Ramus
+            const ramusL = new THREE.Mesh(ramusGeo, boneMaterial);
+            ramusL.position.set(-4.0, 2.0, 0.5);
+            ramusL.rotation.set(0, Math.PI/2 - 0.2, 0); // Angled slightly inward
+            ramusL.castShadow = true;
+
+            // Right Ramus
+            const ramusR = new THREE.Mesh(ramusGeo, boneMaterial);
+            ramusR.position.set(4.0, 2.0, 0.5);
+            ramusR.rotation.set(0, -Math.PI/2 + 0.2, 0);
+            ramusR.scale.z = -1; // Mirror thickness direction if needed, or just rotation works
+            ramusR.castShadow = true;
+
+            // 3. Condyles (The joint heads) - Ellipsoids
+            const condyleGeo = new THREE.SphereGeometry(0.4, 16, 16);
+            condyleGeo.scale(1.8, 1, 1); // Wide football shape
+            
+            const condyleL = new THREE.Mesh(condyleGeo, boneMaterial);
+            // Position relative to where Ramus neck ends
+            condyleL.position.set(-4.5, 4.2, 0.4); 
+            condyleL.rotation.y = 0.3;
+
+            const condyleR = new THREE.Mesh(condyleGeo, boneMaterial);
+            condyleR.position.set(4.5, 4.2, 0.4);
+            condyleR.rotation.y = -0.3;
+
+            // 4. Mental Protuberance (Chin)
+            const chinGeo = new THREE.CapsuleGeometry(0.5, 1.5, 4, 8);
+            const chin = new THREE.Mesh(chinGeo, boneMaterial);
+            chin.rotation.z = Math.PI/2;
+            chin.position.set(0, -0.8, 4.4);
+            chin.scale.set(1, 0.8, 1); // Flatten
+
+            // 5. Teeth
+            const teeth = createTeeth(curvePts, 16, false);
+
+            // ASSEMBLY LOGIC
+            if(splitType === 'none') {
+                group.add(corpus, ramusL, ramusR, condyleL, condyleR, chin, teeth);
+                group.name = "Mandible_Whole";
+            } 
+            else if (splitType === 'left_half') {
+                // Simplified boolean split for visual: Just render left components
+                // Note: In a real engine we'd slice the mesh. Here we approximate by hiding/moving parts.
+                // We need to re-generate corpus for half curve
+                const ptsL = curvePts.slice(10); // Left half points roughly
+                const cL = new THREE.CatmullRomCurve3(ptsL);
+                const gL = new THREE.ExtrudeGeometry(shape, {steps:40, extrudePath: cL, bevelEnabled:false});
+                const meshL = new THREE.Mesh(gL, boneMaterial);
+                
+                // Cut plane visual
+                const cut = new THREE.Mesh(new THREE.CircleGeometry(0.6, 16), cutMaterial);
+                cut.rotation.y = Math.PI/2;
+                cut.position.copy(ptsL[0]);
+
+                group.add(meshL, ramusL, condyleL);
+                group.add(createTeeth(ptsL, 8, false));
+                group.add(cut);
+                // Add half chin?
+                const chinL = chin.clone();
+                chinL.scale.x = 0.5;
+                chinL.position.x = -0.4;
+                group.add(chinL);
+            }
+            else if (splitType === 'right_half') {
+                const ptsR = curvePts.slice(0, 11);
+                const cR = new THREE.CatmullRomCurve3(ptsR);
+                const gR = new THREE.ExtrudeGeometry(shape, {steps:40, extrudePath: cR, bevelEnabled:false});
+                const meshR = new THREE.Mesh(gR, boneMaterial);
+                
+                const cut = new THREE.Mesh(new THREE.CircleGeometry(0.6, 16), cutMaterial);
+                cut.rotation.y = -Math.PI/2;
+                cut.position.copy(ptsR[ptsR.length-1]);
+
+                group.add(meshR, ramusR, condyleR);
+                group.add(createTeeth(ptsR, 8, false));
+                group.add(cut);
+                 const chinR = chin.clone();
+                chinR.scale.x = 0.5;
+                chinR.position.x = 0.4;
+                group.add(chinR);
+            }
+
+            return group;
+        }
+
+        // --- MAXILLA V3 (Complex Composition) ---
+        function createMaxillaV3(splitType = 'none') {
+            const group = new THREE.Group();
+
+            // 1. Alveolar Process (Upper Arch)
+            const curvePts = [];
+            for(let i=0; i<=20; i++) {
+                let t = i/20;
+                let angle = Math.PI - t*Math.PI;
+                curvePts.push(new THREE.Vector3(Math.cos(angle)*3.6, 0, Math.sin(angle)*4.0));
+            }
+            const archCurve = new THREE.CatmullRomCurve3(curvePts);
+            const archShape = new THREE.Shape();
+            archShape.absarc(0,0, 0.4, 0, Math.PI*2);
+            const archGeo = new THREE.ExtrudeGeometry(archShape, {steps:60, extrudePath: archCurve, bevelEnabled: false});
+            const arch = new THREE.Mesh(archGeo, boneMaterial);
+            
+            // 2. Palatine Process (The roof of mouth)
+            // Curved surface
+            const palateGeo = new THREE.SphereGeometry(2.5, 32, 16, 0, Math.PI, 0, 0.5);
+            const palate = new THREE.Mesh(palateGeo, boneMaterial);
+            palate.rotation.x = -Math.PI/2;
+            palate.scale.set(1.4, 1.6, 0.3); // Flattened dome
+            palate.position.set(0, 0.2, 2.0);
+
+            // 3. Maxillary Body & Piriform Aperture (The central pyramid)
+            // We build this by creating two sides and a bridge
+            const maxBodyGroup = new THREE.Group();
+
+            function createMaxillaSide(mirror) {
+                const s = mirror ? -1 : 1;
+                const shape = new THREE.Shape();
+                shape.moveTo(0,0);
+                shape.lineTo(1.5, 0); // Zygomatic start
+                shape.lineTo(1.2, 2.5); // Infraorbital rim
+                shape.lineTo(0.6, 2.0); // Piriform rim lateral
+                shape.lineTo(0.0, 2.2); // Nasal spine area
+                shape.lineTo(0,0);
+                
+                const g = new THREE.ExtrudeGeometry(shape, {depth: 1.5, bevelEnabled:true, bevelSize:0.1});
+                const m = new THREE.Mesh(g, boneMaterial);
+                m.position.set(0.1 * s, 0.5, 2.5);
+                m.rotation.y = -0.3 * s;
+                if(mirror) m.scale.x = -1;
+                return m;
+            }
+
+            const maxL = createMaxillaSide(false);
+            const maxR = createMaxillaSide(true);
+
+            // 4. Anterior Nasal Spine (The sharp point under nose)
+            const spineGeo = new THREE.ConeGeometry(0.2, 0.8, 4);
+            const spine = new THREE.Mesh(spineGeo, boneMaterial);
+            spine.rotation.x = Math.PI/4;
+            spine.position.set(0, 0.8, 4.2);
+
+            // 5. Zygomatic Process (The cheekbone connection)
+            const zygoPathL = new THREE.CatmullRomCurve3([
+                new THREE.Vector3(1.4, 2.0, 2.8),
+                new THREE.Vector3(3.5, 2.5, 2.0), // Flare out
+                new THREE.Vector3(3.8, 2.0, 0.5) // Back to temporal
+            ]);
+            const zygoL = new THREE.Mesh(new THREE.TubeGeometry(zygoPathL, 16, 0.35, 8, false), boneMaterial);
+            
+            const zygoR = zygoL.clone();
+            zygoR.scale.x = -1; // Simple mirror for tube works ok usually
+
+            // 6. Teeth
+            const teeth = createTeeth(curvePts, 16, true); // flipY = true
+
+            // LOGIC FOR FRACTURE (Le Fort I)
+            // Le Fort I separates the Palate+Arch+Teeth (Lower) from the Body+Zygo (Upper)
+            
+            if(splitType === 'upper') {
+                group.add(maxL, maxR, spine, zygoL, zygoR);
+                // Fracture plane surface
+                const plane = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), cutMaterial);
+                plane.rotation.x = Math.PI/2;
+                plane.position.set(0, 0.6, 2.5);
+                group.add(plane);
+                group.name = "Maxilla_Upper";
+            } 
+            else if (splitType === 'lower') {
+                group.add(arch, palate, teeth);
+                // Fracture plane surface
+                const plane = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), cutMaterial);
+                plane.rotation.x = -Math.PI/2;
+                plane.position.set(0, 0.5, 2.5);
+                group.add(plane);
+                group.name = "Maxilla_Palate";
+            } 
+            else { // Intact
+                group.add(arch, palate, teeth, maxL, maxR, spine, zygoL, zygoR);
+                group.name = "Maxilla_Whole";
+            }
+
+            return group;
+        }
+
+        // --- SCENARIO CONTROLLER ---
+
+        function loadScenario(type) {
+            // Clean
+            while(anatomyGroup.children.length > 0) anatomyGroup.remove(anatomyGroup.children[0]);
+            STATE.fragments = [];
+            transformControl.detach();
+            STATE.score = 0;
+            updateUI(0,0);
+
+            // 1. INTACT
+            if(type === 'intact') {
+                const mand = createMandibleV3('none');
+                const max = createMaxillaV3('none');
+                max.position.y = 1.0; // Spacing
+                anatomyGroup.add(mand, max);
+                document.getElementById('clinical-notes').innerText = "Normalna anatomija. Obratite pažnju na kondile, koronoidne nastavke i mentalne otvore. Okluzija je očuvana.";
+            }
+            // 2. MANDIBLE SYMPHYSIS FRACTURE
+            else if(type === 'mandible_symphysis') {
+                const max = createMaxillaV3('none');
+                max.position.y = 1.0;
+                anatomyGroup.add(max);
+
+                const fragL = createMandibleV3('left_half');
+                fragL.userData = { isFragment:true, id:'L' };
+                // Displace
+                fragL.position.set(-0.5, -0.5, 0);
+                fragL.rotation.set(0, 0, -0.2);
+
+                const fragR = createMandibleV3('right_half');
+                fragR.userData = { isFragment:true, id:'R' };
+                // Displace
+                fragR.position.set(0.5, 0.2, 0.2);
+                fragR.rotation.set(0.1, 0, 0.1);
+
+                anatomyGroup.add(fragL, fragR);
+                STATE.fragments.push(fragL, fragR);
+                
+                document.getElementById('clinical-notes').innerText = "Fraktura simfize mandibule. Često nastaje direktnim udarcem u bradu. Rizik od pratećih fraktura kondila. Terapija: Repozicija i fiksacija pločicama.";
+            }
+            // 3. MAXILLA LE FORT I
+            else if(type === 'maxilla_lefort1') {
+                const mand = createMandibleV3('none');
+                anatomyGroup.add(mand);
+
+                const upper = createMaxillaV3('upper');
+                upper.position.y = 1.0; // Fixed upper face
+                anatomyGroup.add(upper);
+
+                const lower = createMaxillaV3('lower');
+                lower.userData = { isFragment:true, id:'Palate' };
+                lower.position.set(0, 0.2, -0.5); // Dropped palate ("Floating Palate")
+                lower.rotation.x = 0.3; // Open bite (prednji otvoreni zagrizaj)
+                
+                anatomyGroup.add(lower);
+                STATE.fragments.push(lower);
+                
+                document.getElementById('clinical-notes').innerText = "Le Fort I (Guerin). Horizontalna fraktura maksile koja odvaja alveolarni nastavak i nepce od ostatka lica. 'Plutajuće nepce'. Okluzija je poremećena.";
+            }
+        }
+
+        // --- INTERACTION LOOP ---
+
+        function onPointerDown(e) {
+            if(e.target.closest('button') || e.target.closest('select')) return;
+            
+            pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+            pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+            raycaster.setFromCamera(pointer, camera);
+
+            if(STATE.mode === 'plate') {
+                const intersects = raycaster.intersectObjects(anatomyGroup.children, true);
+                if(intersects.length > 0) {
+                    const pt = intersects[0].point;
+                    const n = intersects[0].face.normal;
+                    // Only place on meshes
+                    if(intersects[0].object.isMesh) addPlate(pt, n);
+                }
+            } else {
+                const intersects = raycaster.intersectObjects(STATE.fragments, true);
+                if(intersects.length > 0) {
+                    let target = intersects[0].object;
+                    while(target.parent && !target.userData.isFragment) target = target.parent;
+                    
+                    if(target.userData.isFragment) {
+                        STATE.selected = target;
+                        if(STATE.mode === 'move') transformControl.attach(target);
+                        else transformControl.detach();
+                    }
+                } else if(STATE.mode !== 'move') {
+                    transformControl.detach();
+                }
+            }
+        }
+
+        function addPlate(pos, norm) {
+            const p = new THREE.Group();
+            const plate = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.25, 0.05), plateMaterial);
+            const s1 = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.2), screwMaterial);
+            s1.rotation.x = Math.PI/2; s1.position.set(-0.3,0,0);
+            const s2 = s1.clone(); s2.position.set(0.3,0,0);
+            
+            p.add(plate, s1, s2);
+            p.position.copy(pos);
+            p.lookAt(pos.clone().add(norm));
+            p.translateZ(0.05); // Offset
+            
+            anatomyGroup.add(p);
+            STATE.score += 15;
+            updateUI();
+        }
+
+        function snap() {
+            STATE.fragments.forEach(f => {
+                // Target is usually 0,0,0 relative to parent if we built it centered
+                // Actually for split parts, target position depends. 
+                // In this simplifed engine, we snap to Origin or specific offset based on Scenario?
+                // Simplest: Snap to (0,0,0) or (0,1,0) depending on piece?
+                // Hack: We know exact target positions based on loadScenario logic.
+                
+                // For simplicity: Check distance to Identity (0,0,0) or (0,1,0)
+                // Let's iterate fragments and snap to closest integer coordinate or 0
+                // Or just snap to "Home"
+                
+                const currentPos = f.position.clone();
+                const targetPos = new THREE.Vector3(0, (f.id==='Palate'?1.0:0), 0); // Maxilla lower needs y=1.0
+                if(f.userData.id === 'L' || f.userData.id === 'R') targetPos.set(0,0,0); // Mandible parts home is 0
+
+                if(currentPos.distanceTo(targetPos) < STATE.snapThreshold) {
+                    f.position.copy(targetPos);
+                    f.rotation.set(0,0,0);
+                    document.getElementById('canvas-container').classList.add('snap-success');
+                    setTimeout(()=>document.getElementById('canvas-container').classList.remove('snap-success'),500);
+                    STATE.score += 50;
+                } else {
+                    // Guide
+                    f.position.lerp(targetPos, 0.5);
+                    f.quaternion.slerp(new THREE.Quaternion(), 0.5);
+                }
+            });
+            updateUI();
+        }
+
+        function updateUI() {
+            // Calc Error
+            let err = 0;
+            let count = 0;
+            STATE.fragments.forEach(f => {
+                const targetPos = new THREE.Vector3(0, (f.id==='Palate'?1.0:0), 0);
+                if(f.userData.id === 'L' || f.userData.id === 'R') targetPos.set(0,0,0);
+                err += f.position.distanceTo(targetPos);
+                count++;
+            });
+            
+            if(count>0) {
+                const avg = (err/count).toFixed(2);
+                document.getElementById('metric-rms').innerText = avg + " mm";
+                document.getElementById('bar-rms').style.width = Math.min(avg*20, 100) + "%";
+                
+                // Score
+                let stability = 0;
+                if(avg < 0.5) stability += 50;
+                else if(avg < 1.5) stability += 20;
+                stability += (STATE.score); // Plate points
+                document.getElementById('score-val').innerText = Math.min(stability, 100);
+            }
+        }
+
+        // --- EVENTS ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+        document.addEventListener('pointerdown', onPointerDown);
+        
+        document.getElementById('scenario-select').onchange = (e) => loadScenario(e.target.value);
+        document.getElementById('action-snap').onclick = snap;
+        document.getElementById('btn-reset-view').onclick = () => { orbit.reset(); camera.position.set(0,2,18); };
+
+        ['examine','move','plate'].forEach(m => {
+            document.getElementById('mode-'+m).onclick = () => {
+                STATE.mode = m;
+                document.querySelectorAll('.tool-btn').forEach(b=>b.classList.remove('active'));
+                document.getElementById('mode-'+m).classList.add('active');
+                if(m!=='move') transformControl.detach();
+            }
+        });
+
+        // Loop
+        function animate() {
+            requestAnimationFrame(animate);
+            orbit.update();
+            if(STATE.mode === 'move' && transformControl.dragging) updateUI();
+            renderer.render(scene, camera);
+        }
+
+        loadScenario('intact');
+        animate();
+
+    </script>
+</body>
+</html>
